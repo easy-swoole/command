@@ -171,6 +171,82 @@ for key in [b'\x1b[H', b'\x1b[F', b'\x1b[A', b'\r']:
 assert b'selected:29' in finish(session)
 print('PASS compact viewport and Home End PageDown navigation')
 
+# 真实翻页、缩放均复用同一快照，末屏仍保留表头，退出后恢复终端。
+session = start(code=r"""
+require $argv[1];
+$console = new EasySwoole\Command\Console\Console();
+$queries = 0;
+$console->live(function () use (&$queries) {
+    ++$queries;
+    return new EasySwoole\Command\Console\View\TableView(['ID'], array_chunk(range(1, 64), 1));
+}, 60);
+echo "queries=$queries";
+""", dimensions=(24, 80))
+until(session, b'Rows 1-20/64')
+os.write(session[1], b'\x1b[6~')
+until(session, b'Rows 21-40/64')
+# 缓存尚未到期时缩小窗口并立即按 End，按新高度计算末屏。
+fcntl.ioctl(session[2], termios.TIOCSWINSZ, struct.pack('HHHH', 14, 80, 0, 0))
+os.write(session[1], b'\x1b[F')
+until(session, b'Rows 55-64/64')
+# 扩大窗口后先校正到 45–64 再上移；重新定位末尾，缩小后应能立即下移。
+fcntl.ioctl(session[2], termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
+os.write(session[1], b'\x1b[A')
+until(session, b'Rows 44-63/64')
+os.write(session[1], b'\x1b[F')
+until(session, b'Rows 45-64/64')
+fcntl.ioctl(session[2], termios.TIOCSWINSZ, struct.pack('HHHH', 14, 80, 0, 0))
+os.write(session[1], b'\x1b[B')
+until(session, b'Rows 46-55/64')
+fcntl.ioctl(session[2], termios.TIOCSWINSZ, struct.pack('HHHH', 34, 80, 0, 0))
+until(session, b'Rows 35-64/64')
+os.write(session[1], b'\x1b[H')
+until(session, b'Rows 1-30/64')
+os.write(session[1], b'q')
+output = finish(session).replace(b'\r', b'')
+assert b'ID\n55\n56\n' in output and b'\n63\n64' in output, output
+assert re.findall(rb'queries=(\d+)', output) == [b'1'], output
+print('PASS live table scrolling, resizing and cleanup')
+
+# 从零容量恢复后立即按 Home。恢复时使用不同高度，避免首帧误满足最终断言。
+for small_height, view, last, first in [
+    (4, r"new EasySwoole\Command\Console\View\TableView(['ID'], array_chunk(range(1, 64), 1))",
+     b'Rows 55-64/64', b'Rows 1-20/64'),
+    (3, r'implode("\n", range(1, 64))', b'Lines 54-64/64', b'Lines 1-21/64'),
+]:
+    session = start(code=rf"""
+require $argv[1];
+$console = new EasySwoole\Command\Console\Console();
+$console->live(static fn () => {view}, 60);
+""", dimensions=(14, 80))
+    until(session, b'Refreshing')
+    os.write(session[1], b'\x1b[F')
+    until(session, last)
+    fcntl.ioctl(session[2], termios.TIOCSWINSZ, struct.pack('HHHH', small_height, 80, 0, 0))
+    until(session, b'Terminal too small')
+    fcntl.ioctl(session[2], termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
+    os.write(session[1], b'\x1b[H')
+    until(session, first)
+    os.write(session[1], b'q')
+    finish(session)
+    print('PASS Home after restoring a tiny viewport', first.decode())
+
+# 从跨行颜色中间开始显示；禁色时同一按键仍可滚动，退出键仍然有效。
+for disabled, quit_key in [(False, b'\x1b'), (True, b'\x03')]:
+    session = start(code=r"""
+require $argv[1];
+$console = new EasySwoole\Command\Console\Console();
+$console->live(static fn () => EasySwoole\Command\Console\Color::green("one\ntwo\n第三行\n"), 60);
+""", dimensions=(5, 80), environment={'NO_COLOR': '1' if disabled else None})
+    until(session, b'Lines 1-2/3')
+    os.write(session[1], b'\x1b[B')
+    until(session, '第三行'.encode())
+    os.write(session[1], quit_key)
+    output = finish(session).split(b'Lines 2-3/3')[-1]
+    assert (b'\x1b[0;32mtwo' in output) == (not disabled), output
+    assert b'two' in output and '第三行'.encode() in output, output
+    print('PASS live text scroll and cleanup with NO_COLOR' if disabled else 'PASS live text scroll and cleanup')
+
 # 动态表格保留颜色、正确截断中文；禁色环境只移除样式，不影响动态绘制。
 for disabled in [False, True]:
     session = start(code=r"""

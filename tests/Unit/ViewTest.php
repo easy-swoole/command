@@ -34,3 +34,18 @@ test('table obeys narrow unicode widths and empty viewport', function () {
     same('', $table->render(10, 0));
     same('', (new TableView([], []))->render());
 });
+
+test('table slices keep the header and do not inspect skipped cells', function () {
+    $hidden = new class {
+        public function __toString(): string { throw new RuntimeException('hidden'); }
+    };
+    $table = new TableView(['Name'], [5 => [$hidden], 9 => ['visible'], 10 => [$hidden]]);
+    $slice = $table->slice(1, 1);
+    same(3, $table->rowCount());
+    same(1, $slice->rowCount());
+    same("Name\nvisible", $slice->render());
+    same('Name', $table->slice(0, 0)->render());
+    same('Name', $table->slice(5, 1)->render());
+    raises(fn () => $table->slice(-1, 1), InvalidArgumentException::class);
+    raises(fn () => $table->slice(0, -1), InvalidArgumentException::class);
+});

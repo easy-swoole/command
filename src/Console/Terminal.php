@@ -119,6 +119,13 @@ class Terminal
         $this->signalHandlers = [];
         if ($this->asyncSignals !== null) { pcntl_async_signals($this->asyncSignals); $this->asyncSignals = null; }
     }
+    /** 导航操作需要当前窗口尺寸，跳过短期缓存并更新后续绘制使用的尺寸。 */
+    public function refreshDimensions(): array
+    {
+        $this->lastSizeAt = -INF;
+        return $this->dimensions();
+    }
+
     public function dimensions(): array
     {
         if (PHP_OS_FAMILY === 'Windows' || !function_exists('proc_open')) {

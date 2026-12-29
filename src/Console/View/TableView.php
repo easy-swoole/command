@@ -10,6 +10,17 @@ final class TableView implements ViewInterface
 {
     public function __construct(private array $headers, private array $rows) {}
 
+    public function rowCount(): int { return count($this->rows); }
+
+    /** 按数据行截取，保留表头；仅在渲染时转换可见单元格。 */
+    public function slice(int $offset, int $length): self
+    {
+        if ($offset < 0 || $length < 0) {
+            throw new \InvalidArgumentException('offset and length must be non-negative');
+        }
+        return new self($this->headers, array_slice($this->rows, $offset, $length));
+    }
+
     public function render(int $width = 80, int $height = PHP_INT_MAX): string
     {
         if ($width <= 0 || $height <= 0) { return ''; }

@@ -44,23 +44,56 @@ final class Text
         return $text;
     }
 
-    /** 原始样式跨行延续；每个可见行独立裁剪、复位，不让裁剪改变下一行的样式。 */
+    /** @internal 实时帧统一移除回车，再清理跨行控制序列。 */
+    public static function cleanFrame(string $text, bool $colors): string
+    {
+        return self::clean(str_replace("\r", '', $text), $colors, multiline: true);
+    }
+
+    /**
+     * 先整段清理跨行控制序列，再分行。末尾换行后的空项或复位码不单独占一行。
+     * @return list<string>
+     */
+    public static function liveLines(string $text): array
+    {
+        $text = self::cleanFrame($text, true);
+        $lines = explode("\n", $text);
+        if (self::clean(end($lines), false) === '') { array_pop($lines); }
+        if (str_contains($text, "\033[")) { self::isolateLines($lines); }
+        return $lines;
+    }
+
+    /** 按完整原文计算下一行的样式，再为当前行补齐前缀和复位，允许从任意行开始显示。 */
+    private static function isolateLines(array &$lines): void
+    {
+        $style = new AnsiStyle();
+        foreach ($lines as &$line) {
+            $styled = str_contains($line, "\033[");
+            $reset = str_ends_with($line, self::RESET);
+            $prefix = $styled && preg_match('/^\x1b\[0*[;m]/', $line) ? '' : $style->prefix();
+            if ($reset) {
+                // 独立行快照再次经过终端裁剪时，行末复位已确定下一行从默认样式开始。
+                $style->apply(self::RESET);
+            } elseif ($styled) {
+                preg_match_all('/' . self::SGR . '/', $line, $matches);
+                foreach ($matches[0] as $sequence) { $style->apply($sequence); }
+            }
+            if ($prefix !== '' || $styled) {
+                $line = $prefix . $line . ($reset ? '' : self::RESET);
+            }
+        }
+        unset($line);
+    }
+
+    /** 在宽度裁剪之前处理跨行颜色，避免截断的样式影响后续行。 */
     public static function fitLines(string $text, int $width, int $height, bool $colors = true): string
     {
         if ($width <= 0 || $height <= 0) { return ''; }
-        $text = self::clean(str_replace("\r", '', $text), $colors, multiline: true);
+        $text = self::cleanFrame($text, $colors);
         $lines = array_slice(explode("\n", $text), 0, $height);
-        $style = ''; $result = [];
-        foreach ($lines as $line) {
-            $result[] = self::fitCleanLine($style . $line, $width);
-            if (!$colors) { continue; }
-            preg_match_all('/' . self::SGR . '/', $line, $matches);
-            foreach ($matches[0] as $sequence) {
-                // 保留局部复位的先后顺序；完整复位后，前面的样式不再参与下一行。
-                $style = preg_match('/^\x1b\[(?:0;)*0?m$/D', $sequence) === 1 ? '' : $style . $sequence;
-            }
-        }
-        return implode("\n", $result);
+        if (str_contains($text, "\033[")) { self::isolateLines($lines); }
+        foreach ($lines as &$line) { $line = self::fitCleanLine($line, $width); }
+        return implode("\n", $lines);
     }
 
     /** 删除可见行尾空格时保留样式复位，避免颜色码阻止普通 rtrim 清除空白。 */
